@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"time"
 
 	st "github.com/psidh/helios/internal/cache"
+	"github.com/psidh/helios/internal/wal"
 )
 
 type Request struct {
@@ -15,12 +17,14 @@ type Request struct {
 }
 
 type Handler struct {
-	cache st.Cache
+	cache      st.Cache
+	walManager *wal.Manager
 }
 
-func NewHandler(cache st.Cache) *Handler {
+func NewHandler(cache st.Cache, _wal *wal.Manager) *Handler {
 	return &Handler{
-		cache: cache,
+		cache:      cache,
+		walManager: _wal,
 	}
 }
 
@@ -55,6 +59,32 @@ func (h *Handler) PutHandler(w http.ResponseWriter, r *http.Request) {
 
 	if req.TTL != nil {
 		ttl = *req.TTL
+	}
+
+	expiresAt := int64(0)
+
+	if ttl != 0 {
+		expiresAt = time.Now().Add(time.Duration(ttl) * time.Second).Unix()
+	}
+
+	record := wal.Record{
+		Op:        "PUT",
+		Key:       req.Key,
+		Value:     req.Value,
+		ExpiresAt: expiresAt,
+	}
+
+	err = h.walManager.Append(record)
+
+	if err != nil {
+		WriteJSON(
+			w,
+			http.StatusInternalServerError,
+			map[string]string{
+				"error": "wal failure",
+			},
+		)
+		return
 	}
 	h.cache.Put(req.Key, req.Value, ttl)
 
@@ -124,6 +154,23 @@ func (h *Handler) DeleteHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	record := wal.Record{
+		Op:  "DELETE",
+		Key: req.Key,
+	}
+
+	err = h.walManager.Append(record)
+
+	if err != nil {
+		WriteJSON(
+			w,
+			http.StatusInternalServerError,
+			map[string]string{
+				"error": "wal failure",
+			},
+		)
+		return
+	}
 	h.cache.Delete(req.Key)
 
 	WriteJSON(w, http.StatusOK, map[string]string{

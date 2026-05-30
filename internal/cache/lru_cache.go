@@ -2,6 +2,7 @@ package cache
 
 import (
 	"container/list"
+	"log"
 	"sync"
 	"time"
 )
@@ -141,7 +142,7 @@ func (lru *LRUCache) StartCleanUp(interval time.Duration) {
 					lru.eviction.Remove(element)
 
 					delete(lru.data, key)
-
+					log.Println("Deleted Expired key : %v", item.Key)
 					lru.size--
 				}
 			}
@@ -159,7 +160,6 @@ func (lru *LRUCache) evictLastUsed() {
 
 		item := back.Value.(*LRUItem)
 		delete(lru.data, item.Key)
-
 		lru.eviction.Remove(back)
 		lru.size--
 	}

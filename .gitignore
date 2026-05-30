@@ -7,3 +7,5 @@ notes.md
 .idea/*
 
 .idea/
+
+wal.log

@@ -1,86 +1,109 @@
 package main
 
 import (
-	"context"
-	"errors"
-	"fmt"
-	"log"
-	"net/http"
-	"os"
-	"os/signal"
-	"strconv"
-	"syscall"
-	"time"
+  "context"
+  "errors"
+  "fmt"
+  "log"
+  "net/http"
+  "os"
+  "os/signal"
+  "strconv"
+  "syscall"
+  "time"
 
-	"github.com/psidh/helios/internal/cache"
-	"github.com/psidh/helios/internal/server"
+  "github.com/joho/godotenv"
+  "github.com/psidh/helios/internal/cache"
+  "github.com/psidh/helios/internal/server"
+  "github.com/psidh/helios/internal/wal"
 )
 
 func main() {
-	port := os.Getenv("PORT")
-	capacityStr := os.Getenv("CAPACITY")
-	eviction := os.Getenv("EVICTION")
-	capacity, err := strconv.Atoi(capacityStr)
+  err := godotenv.Load()
+  if err != nil {
+    log.Println("no .env file found")
+  }
 
-	if err != nil {
-		capacity = 100
-	}
-	if port == "" {
-		port = "1902"
-	}
-	var st cache.Cache
+  port := os.Getenv("PORT")
+  capacityStr := os.Getenv("CAPACITY")
+  eviction := os.Getenv("EVICTION")
+  capacity, err := strconv.Atoi(capacityStr)
+  if err != nil {
+    log.Fatal(err)
+  }
 
-	if eviction == "LRU" {
-		st = cache.NewLRUCache(capacity)
-	} else {
-		st = cache.NewLFUStore(capacity)
-	}
-	handler := server.NewHandler(st)
+  if port == "" {
+    port = "1902"
+  }
+  var st cache.Cache
 
-	st.StartCleanUp(15 * time.Second)
+  if eviction == "LRU" {
+    st = cache.NewLRUCache(capacity)
+  } else {
+    st = cache.NewLFUStore(capacity)
+  }
+  walManager, err := wal.NewWAL("wal.log")
+  defer func(walManager *wal.Manager) {
+    err := walManager.Close()
+    if err != nil {
+      log.Println(err.Error())
+    }
+  }(walManager)
 
-	mux := http.NewServeMux()
+  if err != nil {
+    log.Fatal(err)
+  }
+  _err := wal.Recover("wal.log", st)
+  if _err != nil {
+    capacity = 100
+  }
+  handler := server.NewHandler(st, walManager)
+  st.StartCleanUp(5 * time.Second)
 
-	mux.HandleFunc("/put", handler.PutHandler)
-	mux.HandleFunc("/get", handler.GetHandler)
-	mux.HandleFunc("/delete", handler.DeleteHandler)
-	mux.HandleFunc("/health", server.HealthHandler)
-	helios := &http.Server{
-		Addr:    ":" + port,
-		Handler: mux,
-	}
+  mux := http.NewServeMux()
 
-	go func() {
+  mux.HandleFunc("/put", handler.PutHandler)
+  mux.HandleFunc("/get", handler.GetHandler)
+  mux.HandleFunc("/delete", handler.DeleteHandler)
+  mux.HandleFunc("/health", server.HealthHandler)
+  helios := &http.Server{
+    Addr:    ":" + port,
+    Handler: mux,
+  }
 
-		fmt.Println("server running on :1902")
+  go func() {
 
-		err := helios.ListenAndServe()
+    fmt.Printf("Helios running on %v\n", port)
 
-		if err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatal(err)
-		}
-	}()
+    err := helios.ListenAndServe()
 
-	quit := make(chan os.Signal, 1)
+    if err != nil && !errors.Is(err, http.ErrServerClosed) {
+      log.Fatal(err)
+    }
+  }()
 
-	signal.Notify(quit, os.Interrupt, syscall.SIGTERM)
+  quit := make(chan os.Signal, 1)
 
-	<-quit
+  signal.Notify(quit, os.Interrupt, syscall.SIGTERM)
 
-	log.Println("shutting down server...")
+  <-quit
 
-	ctx, cancel := context.WithTimeout(
-		context.Background(),
-		5*time.Second,
-	)
+  log.Println("shutting down server...")
 
-	defer cancel()
+  ctx, cancel := context.WithTimeout(
+    context.Background(),
+    5*time.Second,
+  )
 
-	errorShutdown := helios.Shutdown(ctx)
+  defer cancel()
 
-	if errorShutdown != nil {
-		log.Fatal(errorShutdown)
-	}
+  errorShutdown := helios.Shutdown(ctx)
 
-	log.Println("server exited properly")
+  if errorShutdown != nil {
+    log.Fatal(errorShutdown)
+  }
+
+  log.Println("server exited properly")
 }
+
+//http://localhost:1902/get?key=sidharth
