@@ -1,76 +1,86 @@
 package main
 
 import (
-  "context"
-  "fmt"
-  "log"
-  "net/http"
-  "os"
-  "os/signal"
-  "syscall"
-  "time"
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"strconv"
+	"syscall"
+	"time"
 
-  "github.com/psidh/helios/internal/server"
-  "github.com/psidh/helios/internal/store"
+	"github.com/psidh/helios/internal/cache"
+	"github.com/psidh/helios/internal/server"
 )
 
-type Config struct {
-  Port string
-}
-
 func main() {
-  port := os.Getenv("PORT")
-  if port == "" {
-    port = "1902"
-  }
-  store := store.NewStore()
+	port := os.Getenv("PORT")
+	capacityStr := os.Getenv("CAPACITY")
+	eviction := os.Getenv("EVICTION")
+	capacity, err := strconv.Atoi(capacityStr)
 
-  handler := server.NewHandler(store)
+	if err != nil {
+		capacity = 100
+	}
+	if port == "" {
+		port = "1902"
+	}
+	var st cache.Cache
 
-  store.StartCleanUp(15 * time.Second)
+	if eviction == "LRU" {
+		st = cache.NewLRUCache(capacity)
+	} else {
+		st = cache.NewLFUStore(capacity)
+	}
+	handler := server.NewHandler(st)
 
-  mux := http.NewServeMux()
+	st.StartCleanUp(15 * time.Second)
 
-  mux.HandleFunc("/put", handler.PutHandler)
-  mux.HandleFunc("/get", handler.GetHandler)
-  mux.HandleFunc("/delete", handler.DeleteHandler)
-  mux.HandleFunc("/health", server.HealthHandler)
-  server := &http.Server{
-    Addr:    ":" + port,
-    Handler: mux,
-  }
+	mux := http.NewServeMux()
 
-  go func() {
+	mux.HandleFunc("/put", handler.PutHandler)
+	mux.HandleFunc("/get", handler.GetHandler)
+	mux.HandleFunc("/delete", handler.DeleteHandler)
+	mux.HandleFunc("/health", server.HealthHandler)
+	helios := &http.Server{
+		Addr:    ":" + port,
+		Handler: mux,
+	}
 
-    fmt.Println("server running on :1902")
+	go func() {
 
-    err := server.ListenAndServe()
+		fmt.Println("server running on :1902")
 
-    if err != nil && err != http.ErrServerClosed {
-      log.Fatal(err)
-    }
-  }()
+		err := helios.ListenAndServe()
 
-  quit := make(chan os.Signal, 1)
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatal(err)
+		}
+	}()
 
-  signal.Notify(quit, os.Interrupt, syscall.SIGTERM)
+	quit := make(chan os.Signal, 1)
 
-  <-quit
+	signal.Notify(quit, os.Interrupt, syscall.SIGTERM)
 
-  log.Println("shutting down server...")
+	<-quit
 
-  ctx, cancel := context.WithTimeout(
-    context.Background(),
-    5*time.Second,
-  )
+	log.Println("shutting down server...")
 
-  defer cancel()
+	ctx, cancel := context.WithTimeout(
+		context.Background(),
+		5*time.Second,
+	)
 
-  err := server.Shutdown(ctx)
+	defer cancel()
 
-  if err != nil {
-    log.Fatal(err)
-  }
+	errorShutdown := helios.Shutdown(ctx)
 
-  log.Println("server exited properly")
+	if errorShutdown != nil {
+		log.Fatal(errorShutdown)
+	}
+
+	log.Println("server exited properly")
 }

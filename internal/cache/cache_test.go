@@ -1,4 +1,4 @@
-package store
+package cache
 
 import (
 	"fmt"
@@ -9,7 +9,7 @@ import (
 
 func TestPutGet(t *testing.T) {
 
-	store := NewStore()
+	store := NewStore(5)
 
 	store.Put("name", "helios", 0)
 
@@ -25,7 +25,7 @@ func TestPutGet(t *testing.T) {
 }
 func TestDelete(t *testing.T) {
 
-	store := NewStore()
+	store := NewStore(5)
 
 	store.Put("a", "b", 0)
 
@@ -40,7 +40,7 @@ func TestDelete(t *testing.T) {
 
 func TestTTLExpiry(t *testing.T) {
 
-	store := NewStore()
+	store := NewStore(5)
 
 	store.Put("temp", "value", 1)
 
@@ -54,7 +54,7 @@ func TestTTLExpiry(t *testing.T) {
 }
 func TestCleanup(t *testing.T) {
 
-	store := NewStore()
+	store := NewStore(5)
 
 	store.Put("x", "y", 1)
 
@@ -71,7 +71,7 @@ func TestCleanup(t *testing.T) {
 
 func TestConcurrentAccess(t *testing.T) {
 
-	store := NewStore()
+	store := NewStore(5)
 
 	var wg sync.WaitGroup
 
