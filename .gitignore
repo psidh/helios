@@ -9,3 +9,6 @@ notes.md
 .idea/
 
 wal.log
+
+internal/cluster/proto/helios.pb.go
+internal/cluster/proto/helios_grpc.pb.go

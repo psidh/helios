@@ -86,7 +86,7 @@ func (lru *LRUCache) Get(key string) (string, bool) {
 	item := element.Value.(*LRUItem)
 
 	if item.ExpiresAt != 0 &&
-		time.Now().Unix() > item.ExpiresAt {
+		time.Now().Unix() >= item.ExpiresAt {
 
 		lru.eviction.Remove(element)
 
@@ -137,12 +137,12 @@ func (lru *LRUCache) StartCleanUp(interval time.Duration) {
 				item := element.Value.(*LRUItem)
 
 				if item.ExpiresAt != 0 &&
-					time.Now().Unix() > item.ExpiresAt {
+					time.Now().Unix() >= item.ExpiresAt {
 
 					lru.eviction.Remove(element)
 
 					delete(lru.data, key)
-					log.Println("Deleted Expired key : %v", item.Key)
+					log.Println("Deleted Expired key :", item.Key)
 					lru.size--
 				}
 			}

@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"time"
 
-	st "github.com/psidh/helios/internal/cache"
+	"github.com/psidh/helios/internal/cluster"
 	"github.com/psidh/helios/internal/wal"
 )
 
@@ -17,13 +17,13 @@ type Request struct {
 }
 
 type Handler struct {
-	cache      st.Cache
+	cluster    *cluster.Cluster
 	walManager *wal.Manager
 }
 
-func NewHandler(cache st.Cache, _wal *wal.Manager) *Handler {
+func NewHandler(cluster *cluster.Cluster, _wal *wal.Manager) *Handler {
 	return &Handler{
-		cache:      cache,
+		cluster:    cluster,
 		walManager: _wal,
 	}
 }
@@ -86,7 +86,7 @@ func (h *Handler) PutHandler(w http.ResponseWriter, r *http.Request) {
 		)
 		return
 	}
-	h.cache.Put(req.Key, req.Value, ttl)
+	h.cluster.Put(req.Key, req.Value, ttl)
 
 	WriteJSON(w, http.StatusCreated, map[string]string{
 		"status":  "ok",
@@ -112,7 +112,7 @@ func (h *Handler) GetHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	value, ok := h.cache.Get(key)
+	value, ok := h.cluster.Get(key)
 
 	if !ok {
 		WriteJSON(w, http.StatusNotFound, map[string]string{
@@ -171,7 +171,7 @@ func (h *Handler) DeleteHandler(w http.ResponseWriter, r *http.Request) {
 		)
 		return
 	}
-	h.cache.Delete(req.Key)
+	h.cluster.Delete(req.Key)
 
 	WriteJSON(w, http.StatusOK, map[string]string{
 		"status":  "ok",

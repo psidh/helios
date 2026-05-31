@@ -3,3 +3,9 @@
 {"op":"PUT","key":"f","value":"y","expiresAt":0}
 {"op":"DELETE","key":"f","value":"","expiresAt":0}
 {"op":"PUT","key":"f","value":"y","expiresAt":0}
+{"op":"PUT","key":"f","value":"y","expiresAt":0}
+{"op":"PUT","key":"i","value":"y","expiresAt":0}
+{"op":"PUT","key":"i","value":"y","expiresAt":0}
+{"op":"PUT","key":"i","value":"y","expiresAt":0}
+{"op":"PUT","key":"i","value":"y","expiresAt":0}
+{"op":"PUT","key":"i","value":"y","expiresAt":0}
