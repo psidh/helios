@@ -15,12 +15,6 @@ type LRUCache struct {
 	size     int
 }
 
-type LRUItem struct {
-	Key       string
-	Value     string
-	ExpiresAt int64
-}
-
 func NewLRUCache(capacity int) *LRUCache {
 	return &LRUCache{
 		data:     make(map[string]*list.Element),
@@ -28,6 +22,40 @@ func NewLRUCache(capacity int) *LRUCache {
 		capacity: capacity,
 		size:     0,
 	}
+}
+
+func (lru *LRUCache) Restore(item Item) {
+
+	lru.mu.Lock()
+	defer lru.mu.Unlock()
+
+	if element, ok := lru.data[item.Key]; ok {
+
+		existing := element.Value.(*Item)
+
+		existing.Value = item.Value
+		existing.ExpiresAt = item.ExpiresAt
+
+		lru.eviction.MoveToFront(element)
+
+		return
+	}
+
+	if lru.size >= lru.capacity {
+		lru.evictLastUsed()
+	}
+
+	lruItem := &Item{
+		Key:       item.Key,
+		Value:     item.Value,
+		ExpiresAt: item.ExpiresAt,
+	}
+
+	element := lru.eviction.PushFront(lruItem)
+
+	lru.data[item.Key] = element
+
+	lru.size++
 }
 
 func (lru *LRUCache) Put(key, value string, ttl int64) {
@@ -47,7 +75,7 @@ func (lru *LRUCache) Put(key, value string, ttl int64) {
 
 	if ok {
 
-		item := element.Value.(*LRUItem)
+		item := element.Value.(*Item)
 
 		item.Value = value
 		item.ExpiresAt = expiresAt
@@ -60,7 +88,7 @@ func (lru *LRUCache) Put(key, value string, ttl int64) {
 		lru.evictLastUsed()
 	}
 
-	item := &LRUItem{
+	item := &Item{
 		Key:       key,
 		Value:     value,
 		ExpiresAt: expiresAt,
@@ -83,7 +111,7 @@ func (lru *LRUCache) Get(key string) (string, bool) {
 		return "", false
 	}
 
-	item := element.Value.(*LRUItem)
+	item := element.Value.(*Item)
 
 	if item.ExpiresAt != 0 &&
 		time.Now().Unix() >= item.ExpiresAt {
@@ -113,7 +141,7 @@ func (lru *LRUCache) Delete(key string) {
 		return
 	}
 
-	item := element.Value.(*LRUItem)
+	item := element.Value.(*Item)
 
 	delete(lru.data, item.Key)
 
@@ -134,7 +162,7 @@ func (lru *LRUCache) StartCleanUp(interval time.Duration) {
 
 			for key, element := range lru.data {
 
-				item := element.Value.(*LRUItem)
+				item := element.Value.(*Item)
 
 				if item.ExpiresAt != 0 &&
 					time.Now().Unix() >= item.ExpiresAt {
@@ -158,9 +186,14 @@ func (lru *LRUCache) evictLastUsed() {
 
 	if back != nil {
 
-		item := back.Value.(*LRUItem)
+		item := back.Value.(*Item)
 		delete(lru.data, item.Key)
 		lru.eviction.Remove(back)
 		lru.size--
 	}
+}
+
+func (lru *LRUCache) Snapshot() []Item {
+	res := make([]Item, 0)
+	return res
 }

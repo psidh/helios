@@ -2,6 +2,7 @@ package cluster
 
 import (
   "context"
+  "io"
 
   "github.com/psidh/helios/internal/cache"
   pb "github.com/psidh/helios/internal/cluster/proto"
@@ -53,4 +54,33 @@ func (s *HeliosGRPCServer) Delete(
   s.cache.Delete(req.Key)
 
   return &pb.DeleteResponse{}, nil
+}
+
+func (s *HeliosGRPCServer) StreamKeys(
+  stream pb.HeliosService_StreamKeysServer,
+) error {
+
+  for {
+
+    req, err := stream.Recv()
+
+    if err == io.EOF {
+      return stream.SendAndClose(
+        &pb.MigrationResponse{
+          Success: true,
+        },
+      )
+    }
+
+    if err != nil {
+      return err
+    }
+    item := cache.Item{
+      Key:       req.Key,
+      Value:     req.Value,
+      ExpiresAt: req.ExpiresAt,
+      Freq:      int(req.Freq),
+    }
+    s.cache.Restore(item)
+  }
 }

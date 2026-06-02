@@ -8,6 +8,8 @@ service HeliosService {
   rpc Put(PutRequest) returns (PutResponse);
   rpc Get(GetRequest) returns (GetResponse);
   rpc Delete(DeleteRequest) returns (DeleteResponse);
+  rpc StreamKeys(stream MigrationRequest)
+    returns (MigrationResponse);
 }
 
 message PutRequest {
@@ -32,3 +34,14 @@ message DeleteRequest {
 }
 
 message DeleteResponse {}
+
+message MigrationRequest {
+  string key = 1;
+  string value = 2;
+  int64 expires_at = 3;
+  int64 freq = 4;
+}
+
+message MigrationResponse {
+  bool success = 1;
+}

@@ -31,6 +31,8 @@ func main() {
 	port := os.Getenv("PORT")
 	capacityStr := os.Getenv("CAPACITY")
 	eviction := os.Getenv("EVICTION")
+	rf := os.Getenv("REPLICATION_FACTOR")
+	replicationFactor, err := strconv.Atoi(rf)
 	capacity, err := strconv.Atoi(capacityStr)
 
 	if err != nil {
@@ -98,6 +100,7 @@ func main() {
 		self,
 		nodes,
 		localCache,
+		replicationFactor,
 	)
 
 	handler := server.NewHandler(

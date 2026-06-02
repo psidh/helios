@@ -15,13 +15,6 @@ type LFUCache struct {
 	capacity int
 }
 
-type LFUItem struct {
-	Key       string
-	Value     string
-	ExpiresAt int64
-	Freq      int
-}
-
 func NewLFUStore(capacity int) *LFUCache {
 	return &LFUCache{
 		mu:       sync.RWMutex{},
@@ -31,6 +24,39 @@ func NewLFUStore(capacity int) *LFUCache {
 		size:     0,
 		capacity: capacity,
 	}
+}
+
+func (lfu *LFUCache) Restore(item Item) {
+
+	lfu.mu.Lock()
+	defer lfu.mu.Unlock()
+
+	if lfu.capacity == 0 {
+		return
+	}
+
+	if _, ok := lfu.freqMap[item.Freq]; !ok {
+		lfu.freqMap[item.Freq] = list.New()
+	}
+
+	lfuItem := &Item{
+		Key:       item.Key,
+		Value:     item.Value,
+		ExpiresAt: item.ExpiresAt,
+		Freq:      item.Freq,
+	}
+
+	element := lfu.freqMap[item.Freq].
+		PushBack(lfuItem)
+
+	lfu.data[item.Key] = element
+
+	if lfu.minFreq == 0 ||
+		item.Freq < lfu.minFreq {
+		lfu.minFreq = item.Freq
+	}
+
+	lfu.size++
 }
 
 func (lfu *LFUCache) Put(key, value string, ttl int64) {
@@ -49,7 +75,7 @@ func (lfu *LFUCache) Put(key, value string, ttl int64) {
 	}
 
 	if element, ok := lfu.data[key]; ok {
-		item := element.Value.(*LFUItem)
+		item := element.Value.(*Item)
 		item.Value = value
 		item.ExpiresAt = expiresAt
 		lfu.promote(item, element)
@@ -60,14 +86,14 @@ func (lfu *LFUCache) Put(key, value string, ttl int64) {
 		victim := lfu.freqMap[lfu.minFreq].Back()
 
 		if victim != nil {
-			victimItem := victim.Value.(*LFUItem)
+			victimItem := victim.Value.(*Item)
 			lfu.freqMap[lfu.minFreq].Remove(victim)
 			delete(lfu.data, victimItem.Key)
 			lfu.size--
 		}
 	}
 
-	newItem := &LFUItem{
+	newItem := &Item{
 		Key:       key,
 		Value:     value,
 		ExpiresAt: expiresAt,
@@ -96,7 +122,7 @@ func (lfu *LFUCache) Get(key string) (string, bool) {
 		return "", false
 	}
 
-	item := element.Value.(*LFUItem)
+	item := element.Value.(*Item)
 
 	if lfu.isExpired(item) {
 		lfu.removeItem(item, element)
@@ -117,7 +143,7 @@ func (lfu *LFUCache) Delete(key string) {
 	}
 
 	if element, ok := lfu.data[key]; ok {
-		item := element.Value.(*LFUItem)
+		item := element.Value.(*Item)
 
 		lfu.removeItem(item, element)
 		return
@@ -136,7 +162,7 @@ func (lfu *LFUCache) StartCleanUp(interval time.Duration) {
 
 			for _, element := range lfu.data {
 
-				item := element.Value.(*LFUItem)
+				item := element.Value.(*Item)
 
 				if lfu.isExpired(item) {
 					lfu.removeItem(item, element)
@@ -148,7 +174,7 @@ func (lfu *LFUCache) StartCleanUp(interval time.Duration) {
 	}()
 }
 
-func (lfu *LFUCache) promote(item *LFUItem, element *list.Element) {
+func (lfu *LFUCache) promote(item *Item, element *list.Element) {
 	oldFreq := item.Freq
 
 	lfu.freqMap[oldFreq].Remove(element)
@@ -165,7 +191,7 @@ func (lfu *LFUCache) promote(item *LFUItem, element *list.Element) {
 	lfu.data[item.Key] = newElement
 }
 
-func (lfu *LFUCache) removeItem(item *LFUItem, element *list.Element) {
+func (lfu *LFUCache) removeItem(item *Item, element *list.Element) {
 
 	oldFreq := item.Freq
 
@@ -180,8 +206,19 @@ func (lfu *LFUCache) removeItem(item *LFUItem, element *list.Element) {
 	lfu.size--
 }
 
-func (lfu *LFUCache) isExpired(item *LFUItem) bool {
+func (lfu *LFUCache) isExpired(item *Item) bool {
 
 	return item.ExpiresAt != 0 &&
 		time.Now().Unix() >= item.ExpiresAt
+}
+
+func (lfu *LFUCache) Snapshot() []Item {
+
+	ans := make([]Item, 0)
+
+	for _, dd := range lfu.data {
+		item := dd.Value.(*Item)
+		ans = append(ans, *item)
+	}
+	return ans
 }

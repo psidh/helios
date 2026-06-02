@@ -7,4 +7,13 @@ type Cache interface {
 	Get(key string) (string, bool)
 	Delete(key string)
 	StartCleanUp(interval time.Duration)
+	Snapshot() []Item
+	Restore(item Item)
+}
+
+type Item struct {
+	Key       string
+	Value     string
+	ExpiresAt int64
+	Freq      int
 }

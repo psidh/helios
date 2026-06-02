@@ -2,10 +2,16 @@ package cluster
 
 import (
 	"hash/fnv"
+	"sort"
 )
 
 type Rendezvous struct {
 	nodes []Node
+}
+
+type NodeScore struct {
+	node  Node
+	score uint64
 }
 
 func NewRendezvous(nodes []Node) *Rendezvous {
@@ -14,22 +20,42 @@ func NewRendezvous(nodes []Node) *Rendezvous {
 	}
 }
 
-func (r *Rendezvous) GetOwner(key string) Node {
+// returns top K owners (TopK as we are trying to implement replication)
 
-	var winner Node
-	var highest uint64
+func (r *Rendezvous) GetTopK(key string, k int) []Node {
 
-	for i, node := range r.nodes {
+	if k <= 0 {
+		return nil
+	}
+	scores := make([]NodeScore, 0, len(r.nodes))
 
-		score := hash(key + node.ID)
-
-		if i == 0 || score > highest {
-			highest = score
-			winner = node
-		}
+	for _, node := range r.nodes {
+		scores = append(scores,
+			NodeScore{
+				node:  node,
+				score: hash(key + node.ID),
+			},
+		)
 	}
 
-	return winner
+	sort.Slice(
+		scores,
+		func(i, j int) bool {
+			return scores[i].score > scores[j].score
+		},
+	)
+	if k > len(scores) {
+		k = len(scores)
+	}
+
+	winners := make([]Node, 0, k)
+
+	for i := 0; i < k; i++ {
+		winners = append(winners,
+			scores[i].node,
+		)
+	}
+	return winners
 }
 
 func hash(s string) uint64 {
@@ -41,4 +67,23 @@ func hash(s string) uint64 {
 	}
 
 	return h.Sum64()
+}
+
+func (r *Rendezvous) AddNode(node Node) {
+	r.nodes = append(r.nodes, node)
+}
+func (r *Rendezvous) RemoveNode(nodeID string) {
+	filtered := make([]Node, 0, len(r.nodes))
+
+	for _, node := range r.nodes {
+		if nodeID == node.ID {
+			continue
+		}
+		filtered = append(filtered, node)
+	}
+	r.nodes = filtered
+}
+
+func (r *Rendezvous) Nodes() []Node {
+	return r.nodes
 }
