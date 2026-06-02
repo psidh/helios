@@ -323,3 +323,46 @@ func (g *GRPCTransport) GetSnapshot(node Node) ([]cache.Item, error) {
 
 	return items, nil
 }
+
+func (g *GRPCTransport) Gossip(node Node, entries []MembershipEntry) error {
+	g.mu.RLock()
+	conn := g.connection[node.ID]
+	g.mu.RUnlock()
+	client := pb.NewHeliosServiceClient(conn) // client is us
+
+	ctx, cancel := context.WithTimeout(
+		context.Background(),
+		3*time.Second,
+	)
+
+	defer cancel()
+
+	input := make(
+		[]*pb.MembershipEntry,
+		0,
+		len(entries),
+	)
+
+	for _, entry := range entries {
+
+		input = append(
+			input,
+			&pb.MembershipEntry{
+				NodeId:      entry.Node.ID,
+				GrpcAddress: entry.Node.GRPCAddress,
+				Version:     entry.Version,
+				State: int32(
+					entry.Node.State,
+				),
+			},
+		)
+	}
+	_, err := client.Gossip(
+		ctx,
+		&pb.GossipRequest{
+			Entries: input,
+		},
+	)
+
+	return err
+}

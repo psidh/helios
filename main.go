@@ -118,6 +118,7 @@ func main() {
 	heliosCluster.StartFailureDetection()
 	heliosCluster.StartHintedHandoff()
 	heliosCluster.StartAntiEntropy()
+	heliosCluster.StartGossip()
 	handler := server.NewHandler(
 		heliosCluster,
 		walManager,
@@ -152,7 +153,7 @@ func main() {
 
 	pb.RegisterHeliosServiceServer(
 		grpcServer,
-		cluster.NewGRPCServer(localCache),
+		cluster.NewGRPCServer(localCache, heliosCluster),
 	)
 
 	listener, grpcErr := net.Listen(

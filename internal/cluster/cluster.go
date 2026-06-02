@@ -3,6 +3,7 @@ package cluster
 import (
 	"fmt"
 	"log"
+	"math/rand"
 	"time"
 
 	"github.com/psidh/helios/internal/cache"
@@ -26,6 +27,7 @@ type Cluster struct {
 	readQuorum        int
 	writeQuorum       int
 	hints             map[string][]Hint
+	membership        map[string]MembershipEntry
 }
 
 type Node struct {
@@ -51,6 +53,11 @@ type ReplicaResult struct {
 type Hint struct {
 	TargetNodeID string
 	Item         cache.Item
+}
+
+type MembershipEntry struct {
+	Node    Node
+	Version uint64
 }
 
 func NewCluster(
@@ -274,7 +281,14 @@ func (c *Cluster) Delete(
 }
 
 func (c *Cluster) AddNode(node Node) {
-	node.State = Joining
+	node.State = Active
+
+	entry := c.membership[node.ID]
+	entry.Node = node
+	entry.Version++
+
+	c.membership[node.ID] = entry
+
 	err := c.transport.AddConnection(node)
 	if err != nil {
 		log.Println(err.Error())
@@ -334,6 +348,14 @@ func (c *Cluster) AddNode(node Node) {
 }
 
 func (c *Cluster) RemoveNode(node Node) {
+	node.State = Leaving
+
+	entry := c.membership[node.ID]
+	entry.Node = node
+	entry.Version++
+
+	c.membership[node.ID] = entry
+
 	items := c.cache.Snapshot()
 
 	newRing := NewRendezvous(
@@ -400,6 +422,13 @@ func (c *Cluster) RemoveNode(node Node) {
 	c.transport.RemoveConnection(
 		node.ID,
 	)
+
+	node.State = Dead
+
+	entry.Node = node
+	entry.Version++
+
+	c.membership[node.ID] = entry
 }
 
 func (c *Cluster) Close() {
@@ -483,6 +512,13 @@ func (c *Cluster) detectFailures() {
 
 		if err != nil {
 			node.State = Dead
+
+			entry :=
+				c.membership[node.ID]
+			entry.Node = *node
+			entry.Version++
+			c.membership[node.ID] =
+				entry
 			log.Printf(
 				"node %s marked dead",
 				node.ID,
@@ -568,4 +604,105 @@ func (c *Cluster) storeHint(
 			Item:         item,
 		},
 	)
+}
+
+func (c *Cluster) MergeMembership(
+	incoming []MembershipEntry,
+) {
+
+	for _, entry := range incoming {
+
+		local, ok := c.membership[entry.Node.ID]
+
+		if !ok {
+			c.membership[entry.Node.ID] = entry
+			continue
+		}
+
+		if entry.Version >
+			local.Version {
+
+			c.membership[entry.Node.ID] = entry
+		}
+	}
+}
+
+func (c *Cluster) randomPeer() (Node, bool) {
+
+	nodes := make(
+		[]Node,
+		0,
+	)
+
+	for _, node := range c.ring.Nodes() {
+		if node.ID == c.self.ID {
+			continue
+		}
+
+		if node.State != Active {
+			continue
+		}
+
+		nodes = append(
+			nodes,
+			node,
+		)
+	}
+
+	if len(nodes) == 0 {
+		return Node{}, false
+	}
+
+	return nodes[rand.Intn(len(nodes))], true
+}
+
+func (c *Cluster) membershipSnapshot() []MembershipEntry {
+	result := make(
+		[]MembershipEntry,
+		0,
+		len(c.membership),
+	)
+	for _, entry := range c.membership {
+
+		result = append(
+			result,
+			entry,
+		)
+	}
+	return result
+}
+
+func (c *Cluster) StartGossip() {
+
+	go func() {
+		ticker := time.NewTicker(
+			5 * time.Second,
+		)
+		defer ticker.Stop()
+
+		for range ticker.C {
+
+			peer, ok :=
+				c.randomPeer()
+
+			if !ok {
+				continue
+			}
+
+			entries :=
+				c.membershipSnapshot()
+
+			err :=
+				c.transport.Gossip(
+					peer,
+					entries,
+				)
+
+			if err != nil {
+				log.Println(
+					err,
+				)
+			}
+		}
+	}()
 }

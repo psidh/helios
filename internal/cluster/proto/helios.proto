@@ -12,6 +12,7 @@ service HeliosService {
   rpc GetItem(GetRequest) returns (GetItemResponse);
   rpc Ping(PingRequest) returns (PingResponse);
   rpc GetSnapshot(GetSnapshotRequest)returns (GetSnapshotResponse);
+  rpc Gossip(GossipRequest) returns (GossipResponse);
 }
 
 message PutRequest {
@@ -81,3 +82,17 @@ message Item {
 message GetSnapshotResponse {
   repeated Item items = 1;
 }
+
+
+message MembershipEntry {
+  string node_id = 1;
+  string grpc_address = 2;
+  uint64 version = 3;
+  int32 state = 4;
+}
+
+message GossipRequest {
+  repeated MembershipEntry entries = 1;
+}
+
+message GossipResponse {}

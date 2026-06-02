@@ -10,12 +10,14 @@ import (
 
 type HeliosGRPCServer struct {
   pb.UnimplementedHeliosServiceServer
-  cache cache.Cache
+  cache   cache.Cache
+  cluster *Cluster
 }
 
-func NewGRPCServer(c cache.Cache) *HeliosGRPCServer {
+func NewGRPCServer(c cache.Cache, cluster *Cluster) *HeliosGRPCServer {
   return &HeliosGRPCServer{
-    cache: c,
+    cache:   c,
+    cluster: cluster,
   }
 }
 
@@ -175,4 +177,39 @@ func (s *HeliosGRPCServer) GetSnapshot(
   }
 
   return &pb.GetSnapshotResponse{Items: response}, nil
+}
+
+func (s *HeliosGRPCServer) Gossip(
+  ctx context.Context,
+  req *pb.GossipRequest,
+) (*pb.GossipResponse, error) {
+
+  entries := make(
+    []MembershipEntry,
+    0,
+    len(req.Entries),
+  )
+
+  for _, entry := range req.Entries {
+
+    entries = append(
+      entries,
+      MembershipEntry{
+        Node: Node{
+          ID:          entry.NodeId,
+          GRPCAddress: entry.GrpcAddress,
+          State: NodeState(
+            entry.State,
+          ),
+        },
+        Version: entry.Version,
+      },
+    )
+  }
+
+  s.cluster.MergeMembership(
+    entries,
+  )
+
+  return &pb.GossipResponse{}, nil
 }

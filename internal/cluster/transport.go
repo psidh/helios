@@ -12,4 +12,5 @@ type Transport interface {
 	GetItem(node Node, key string) (cache.Item, bool, error)
 	Ping(node Node) error
 	GetSnapshot(node Node) ([]cache.Item, error)
+	Gossip(node Node, entries []MembershipEntry) error
 }

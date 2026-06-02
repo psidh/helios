@@ -3,17 +3,21 @@ package cluster
 import (
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/psidh/helios/internal/cache"
 )
 
 type MockTransport struct {
-	migrated map[string][]cache.Item
-	puts     []cache.Item
-	hintPuts []cache.Item
-	putErr   map[string]error
-	pingErr  map[string]error
+	mu            sync.Mutex
+	migrated      map[string][]cache.Item
+	puts          []cache.Item
+	hintPuts      []cache.Item
+	putErr        map[string]error
+	pingErr       map[string]error
+	gossipEntries []MembershipEntry
 }
 
 func (m *MockTransport) GetSnapshot(node Node) (c []cache.Item, err error) {
@@ -35,6 +39,7 @@ func TestFailureDetectorMarksNodeActive(
 	}
 
 	cluster := &Cluster{
+		membership: make(map[string]MembershipEntry),
 		self: Node{
 			ID: "node1",
 		},
@@ -77,10 +82,12 @@ func TestFailureDetectorMarksNodeDead(
 	}
 
 	cluster := &Cluster{
+
 		self: Node{
 			ID: "node1",
 		},
-		ring: NewRendezvous(nodes),
+		ring:  NewRendezvous(nodes),
+		cache: nil,
 		transport: &MockTransport{
 			pingErr: map[string]error{
 				"node2": errors.New(
@@ -88,6 +95,11 @@ func TestFailureDetectorMarksNodeDead(
 				),
 			},
 		},
+		replicationFactor: 0,
+		readQuorum:        0,
+		writeQuorum:       0,
+		hints:             nil,
+		membership:        make(map[string]MembershipEntry),
 	}
 
 	cluster.detectFailures()
@@ -118,6 +130,7 @@ func TestFailureDetectorSkipsSelf(
 	}
 
 	cluster := &Cluster{
+		membership: make(map[string]MembershipEntry),
 		self: Node{
 			ID: "node1",
 		},
@@ -250,11 +263,16 @@ func TestNodeJoinMigratesKeys(
 	}
 
 	cluster := &Cluster{
+
 		self:              Node{ID: "node1"},
 		ring:              NewRendezvous(nodes),
 		cache:             store,
 		transport:         transport,
 		replicationFactor: 2,
+		readQuorum:        0,
+		writeQuorum:       0,
+		hints:             nil,
+		membership:        make(map[string]MembershipEntry),
 	}
 
 	cluster.AddNode(
@@ -307,6 +325,7 @@ func TestNodeLeaveMigratesKeys(
 		cache:             store,
 		transport:         transport,
 		replicationFactor: 2,
+		membership:        make(map[string]MembershipEntry),
 	}
 
 	cluster.RemoveNode(
@@ -421,6 +440,7 @@ func TestNodeJoinActuallyMovesSubset(
 		cache:             store,
 		transport:         transport,
 		replicationFactor: 1,
+		membership:        make(map[string]MembershipEntry),
 	}
 
 	cluster.AddNode(
@@ -472,6 +492,7 @@ func TestPutReplicatesVectorClock(
 		transport:         transport,
 		replicationFactor: 2,
 		writeQuorum:       2,
+		membership:        make(map[string]MembershipEntry),
 	}
 
 	cluster.Put(
@@ -515,6 +536,7 @@ func TestPutUpdatesLocalVectorClock(
 		transport:         &MockTransport{},
 		replicationFactor: 1,
 		writeQuorum:       1,
+		membership:        make(map[string]MembershipEntry),
 	}
 
 	cluster.Put(
@@ -544,6 +566,7 @@ func TestWriteQuorumSuccess(
 	store := cache.NewLFUStore(100)
 
 	cluster := &Cluster{
+		membership: make(map[string]MembershipEntry),
 		self: Node{
 			ID: "node1",
 		},
@@ -604,6 +627,7 @@ func TestHintStoredForDeadNode(
 	store := cache.NewLFUStore(100)
 
 	cluster := &Cluster{
+		membership: make(map[string]MembershipEntry),
 		self: Node{
 			ID: "node1",
 		},
@@ -660,6 +684,7 @@ func TestHintReplayRemovesHint(
 	}
 
 	cluster := &Cluster{
+		membership: make(map[string]MembershipEntry),
 		ring: NewRendezvous(
 			[]Node{
 				{
@@ -708,6 +733,7 @@ func TestHintReplayFailureKeepsHint(
 	}
 
 	cluster := &Cluster{
+		membership: make(map[string]MembershipEntry),
 		ring: NewRendezvous(
 			[]Node{
 				{
@@ -735,6 +761,78 @@ func TestHintReplayFailureKeepsHint(
 
 		t.Fatal(
 			"expected hint retained",
+		)
+	}
+}
+
+func (m *MockTransport) Gossip(
+	node Node,
+	entries []MembershipEntry,
+) error {
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.gossipEntries =
+		append(
+			m.gossipEntries,
+			entries...,
+		)
+
+	return nil
+}
+
+func TestStartGossip(
+	t *testing.T,
+) {
+
+	transport := &MockTransport{}
+
+	cluster := &Cluster{
+		self: Node{
+			ID: "node1",
+		},
+		transport: transport,
+		membership: map[string]MembershipEntry{
+			"node1": {
+				Node: Node{
+					ID: "node1",
+				},
+				Version: 1,
+			},
+		},
+		ring: NewRendezvous(
+			[]Node{
+				{
+					ID:    "node1",
+					State: Active,
+				},
+				{
+					ID:    "node2",
+					State: Active,
+				},
+			},
+		),
+	}
+
+	cluster.StartGossip()
+
+	time.Sleep(
+		6 * time.Second,
+	)
+
+	transport.mu.Lock()
+
+	count := len(
+		transport.gossipEntries,
+	)
+
+	transport.mu.Unlock()
+
+	if count == 0 {
+
+		t.Fatal(
+			"expected gossip entries",
 		)
 	}
 }
