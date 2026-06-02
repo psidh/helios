@@ -24,11 +24,22 @@ func (s *HeliosGRPCServer) Put(
   req *pb.PutRequest,
 ) (*pb.PutResponse, error) {
 
-  s.cache.Put(
-    req.Key,
-    req.Value,
-    req.Ttl,
+  vc := make(
+    map[string]uint64,
   )
+
+  for _, entry := range req.VectorClock {
+    vc[entry.NodeId] = entry.Counter
+  }
+
+  item := cache.Item{
+    Key:         req.Key,
+    Value:       req.Value,
+    ExpiresAt:   req.Ttl,
+    VectorClock: vc,
+  }
+
+  s.cache.Restore(item)
 
   return &pb.PutResponse{}, nil
 }
@@ -83,4 +94,85 @@ func (s *HeliosGRPCServer) StreamKeys(
     }
     s.cache.Restore(item)
   }
+}
+
+func (s *HeliosGRPCServer) GetItem(
+  ctx context.Context,
+  req *pb.GetRequest,
+) (*pb.GetItemResponse, error) {
+
+  item, found := s.cache.GetItem(
+    req.Key,
+  )
+
+  if !found {
+    return &pb.GetItemResponse{
+      Found: false,
+    }, nil
+  }
+
+  entries := make(
+    []*pb.VectorClockEntry,
+    0,
+  )
+
+  for nodeID, counter := range item.VectorClock {
+
+    entries = append(
+      entries,
+      &pb.VectorClockEntry{
+        NodeId:  nodeID,
+        Counter: counter,
+      },
+    )
+  }
+
+  return &pb.GetItemResponse{
+    Key:         item.Key,
+    Value:       item.Value,
+    Found:       true,
+    ExpiresAt:   item.ExpiresAt,
+    Freq:        int64(item.Freq),
+    VectorClock: entries,
+  }, nil
+}
+
+func (s *HeliosGRPCServer) Ping(
+  ctx context.Context,
+  req *pb.PingRequest,
+) (*pb.PingResponse, error) {
+
+  return &pb.PingResponse{}, nil
+}
+
+func (s *HeliosGRPCServer) GetSnapshot(
+  ctx context.Context,
+  req *pb.GetSnapshotRequest,
+) (*pb.GetSnapshotResponse, error) {
+
+  items := s.cache.Snapshot()
+
+  response := make([]*pb.Item, 0)
+
+  for _, item := range items {
+    vc := make([]*pb.VectorClockEntry, 0)
+
+    for nodeID, counter := range item.VectorClock {
+      vc = append(vc,
+        &pb.VectorClockEntry{
+          NodeId:  nodeID,
+          Counter: counter,
+        })
+    }
+    respItem := &pb.Item{
+      Key:         item.Key,
+      Value:       item.Value,
+      ExpiresAt:   item.ExpiresAt,
+      Freq:        int64(item.Freq),
+      VectorClock: vc,
+    }
+    response = append(response, respItem)
+  }
+
+  return &pb.GetSnapshotResponse{Items: response}, nil
 }

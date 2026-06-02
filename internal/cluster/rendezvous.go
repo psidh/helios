@@ -19,9 +19,6 @@ func NewRendezvous(nodes []Node) *Rendezvous {
 		nodes: nodes,
 	}
 }
-
-// returns top K owners (TopK as we are trying to implement replication)
-
 func (r *Rendezvous) GetTopK(key string, k int) []Node {
 
 	if k <= 0 {

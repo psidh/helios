@@ -8,14 +8,17 @@ service HeliosService {
   rpc Put(PutRequest) returns (PutResponse);
   rpc Get(GetRequest) returns (GetResponse);
   rpc Delete(DeleteRequest) returns (DeleteResponse);
-  rpc StreamKeys(stream MigrationRequest)
-    returns (MigrationResponse);
+  rpc StreamKeys(stream MigrationRequest) returns (MigrationResponse);
+  rpc GetItem(GetRequest) returns (GetItemResponse);
+  rpc Ping(PingRequest) returns (PingResponse);
+  rpc GetSnapshot(GetSnapshotRequest)returns (GetSnapshotResponse);
 }
 
 message PutRequest {
   string key = 1;
   string value = 2;
   int64 ttl = 3;
+  repeated VectorClockEntry vector_clock = 4;
 }
 
 message PutResponse {}
@@ -44,4 +47,37 @@ message MigrationRequest {
 
 message MigrationResponse {
   bool success = 1;
+}
+
+message GetItemResponse {
+  string key = 1;
+  string value = 2;
+  bool found = 3;
+  int64 expires_at = 4;
+  int64 freq = 5;
+  repeated VectorClockEntry vector_clock = 6;
+}
+
+message VectorClockEntry {
+  string node_id = 1;
+  uint64 counter = 2;
+}
+
+
+message PingRequest {}
+
+message PingResponse {}
+
+message GetSnapshotRequest {}
+
+message Item {
+  string key = 1;
+  string value = 2;
+  int64 expires_at = 3;
+  int64 freq = 4;
+  repeated VectorClockEntry vector_clock = 5;
+}
+
+message GetSnapshotResponse {
+  repeated Item items = 1;
 }

@@ -73,13 +73,12 @@ func NewGRPCTransport(nodes []Node) *GRPCTransport {
 
 func (g *GRPCTransport) Put(
 	node Node,
-	key string,
-	value string,
-	ttl int64,
+	item cache.Item,
 ) error {
-	g.mu.Lock()
-	defer g.mu.Unlock()
+
+	g.mu.RLock()
 	conn := g.connection[node.ID]
+	g.mu.RUnlock()
 
 	client := pb.NewHeliosServiceClient(conn)
 
@@ -87,15 +86,31 @@ func (g *GRPCTransport) Put(
 		context.Background(),
 		3*time.Second,
 	)
-
 	defer cancel()
+
+	entries := make(
+		[]*pb.VectorClockEntry,
+		0,
+	)
+
+	for nodeID, counter := range item.VectorClock {
+
+		entries = append(
+			entries,
+			&pb.VectorClockEntry{
+				NodeId:  nodeID,
+				Counter: counter,
+			},
+		)
+	}
 
 	_, err := client.Put(
 		ctx,
 		&pb.PutRequest{
-			Key:   key,
-			Value: value,
-			Ttl:   ttl,
+			Key:         item.Key,
+			Value:       item.Value,
+			Ttl:         item.ExpiresAt,
+			VectorClock: entries,
 		},
 	)
 
@@ -209,4 +224,102 @@ func (g *GRPCTransport) StreamKeys(node Node, items []cache.Item) bool {
 	}
 
 	return resp.Success
+}
+
+func (g *GRPCTransport) GetItem(node Node, key string) (cache.Item, bool, error) {
+	g.mu.RLock()
+	conn := g.connection[node.ID]
+	g.mu.RUnlock()
+	client := pb.NewHeliosServiceClient(conn) // client is us
+
+	ctx, cancel := context.WithTimeout(
+		context.Background(),
+		3*time.Second,
+	)
+
+	defer cancel()
+
+	resp, err := client.GetItem(ctx, &pb.GetRequest{Key: key})
+
+	if err != nil {
+		return cache.Item{}, false, err
+	}
+
+	vc := make(map[string]uint64)
+
+	for _, entry := range resp.VectorClock {
+		vc[entry.NodeId] = entry.Counter
+	}
+
+	item := cache.Item{
+		Key:         resp.Key,
+		Value:       resp.Value,
+		ExpiresAt:   resp.ExpiresAt,
+		Freq:        int(resp.Freq),
+		VectorClock: vc,
+	}
+
+	return item, resp.Found, nil
+}
+
+func (g *GRPCTransport) Ping(
+	node Node,
+) error {
+
+	conn := g.connection[node.ID]
+
+	client := pb.NewHeliosServiceClient(conn)
+
+	ctx, cancel := context.WithTimeout(
+		context.Background(),
+		2*time.Second,
+	)
+
+	defer cancel()
+
+	_, err := client.Ping(
+		ctx,
+		&pb.PingRequest{},
+	)
+
+	return err
+}
+
+func (g *GRPCTransport) GetSnapshot(node Node) ([]cache.Item, error) {
+	g.mu.RLock()
+	conn := g.connection[node.ID]
+	g.mu.RUnlock()
+	client := pb.NewHeliosServiceClient(conn) // client is us
+
+	ctx, cancel := context.WithTimeout(
+		context.Background(),
+		3*time.Second,
+	)
+
+	defer cancel()
+
+	resp, err := client.GetSnapshot(ctx, &pb.GetSnapshotRequest{})
+
+	if err != nil {
+		return []cache.Item{}, err
+	}
+
+	vc := make(map[string]uint64)
+	items := make([]cache.Item, 0, len(resp.Items))
+	for _, item := range resp.Items {
+		for _, clock := range item.VectorClock {
+			vc[clock.NodeId] = clock.Counter
+		}
+
+		items = append(items,
+			cache.Item{
+				Key:         item.Key,
+				Value:       item.Value,
+				ExpiresAt:   item.ExpiresAt,
+				Freq:        int(item.Freq),
+				VectorClock: vc,
+			})
+	}
+
+	return items, nil
 }

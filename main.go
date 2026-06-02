@@ -32,6 +32,17 @@ func main() {
 	capacityStr := os.Getenv("CAPACITY")
 	eviction := os.Getenv("EVICTION")
 	rf := os.Getenv("REPLICATION_FACTOR")
+	rQ := os.Getenv("READ_QUORUM")
+	readQuorum, err := strconv.Atoi(rQ)
+	if err != nil {
+		log.Fatal(err)
+	}
+	wQ := os.Getenv("READ_QUORUM")
+	writeQuorum, err := strconv.Atoi(wQ)
+	if err != nil {
+		log.Fatal(err)
+	}
+
 	replicationFactor, err := strconv.Atoi(rf)
 	capacity, err := strconv.Atoi(capacityStr)
 
@@ -101,8 +112,12 @@ func main() {
 		nodes,
 		localCache,
 		replicationFactor,
+		readQuorum,
+		writeQuorum,
 	)
-
+	heliosCluster.StartFailureDetection()
+	heliosCluster.StartHintedHandoff()
+	heliosCluster.StartAntiEntropy()
 	handler := server.NewHandler(
 		heliosCluster,
 		walManager,

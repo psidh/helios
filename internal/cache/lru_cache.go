@@ -2,6 +2,7 @@ package cache
 
 import (
 	"container/list"
+	"fmt"
 	"log"
 	"sync"
 	"time"
@@ -46,9 +47,10 @@ func (lru *LRUCache) Restore(item Item) {
 	}
 
 	lruItem := &Item{
-		Key:       item.Key,
-		Value:     item.Value,
-		ExpiresAt: item.ExpiresAt,
+		Key:         item.Key,
+		Value:       item.Value,
+		ExpiresAt:   item.ExpiresAt,
+		VectorClock: item.VectorClock,
 	}
 
 	element := lru.eviction.PushFront(lruItem)
@@ -92,6 +94,9 @@ func (lru *LRUCache) Put(key, value string, ttl int64) {
 		Key:       key,
 		Value:     value,
 		ExpiresAt: expiresAt,
+		VectorClock: make(
+			VectorClock,
+		),
 	}
 
 	node := lru.eviction.PushFront(item)
@@ -196,4 +201,36 @@ func (lru *LRUCache) evictLastUsed() {
 func (lru *LRUCache) Snapshot() []Item {
 	res := make([]Item, 0)
 	return res
+}
+
+func (lru *LRUCache) GetItem(key string) (*Item, bool) {
+	element, ok := lru.data[key]
+	if !ok {
+		return nil, false
+	}
+	item := element.Value.(*Item)
+
+	return item, true
+}
+
+func (lru *LRUCache) UpdateItem(
+	key string,
+	fn func(*Item),
+) error {
+
+	lru.mu.Lock()
+	defer lru.mu.Unlock()
+
+	element, ok := lru.data[key]
+	if !ok {
+		return fmt.Errorf(
+			"key not found",
+		)
+	}
+
+	item := element.Value.(*Item)
+
+	fn(item)
+
+	return nil
 }

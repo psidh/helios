@@ -3,6 +3,7 @@ package cluster
 import (
 	"fmt"
 	"log"
+	"time"
 
 	"github.com/psidh/helios/internal/cache"
 )
@@ -22,13 +23,34 @@ type Cluster struct {
 	cache             cache.Cache
 	transport         Transport
 	replicationFactor int
+	readQuorum        int
+	writeQuorum       int
+	hints             map[string][]Hint
 }
 
 type Node struct {
-	ID          string
-	HTTPAddress string
-	GRPCAddress string
-	State       NodeState
+	ID            string
+	HTTPAddress   string
+	GRPCAddress   string
+	State         NodeState
+	LastHeartBeat time.Time
+}
+
+type MerkleNode struct {
+	Hash  string
+	Left  *MerkleNode
+	Right *MerkleNode
+	Key   string
+}
+
+type ReplicaResult struct {
+	Node Node
+	Item *cache.Item
+}
+
+type Hint struct {
+	TargetNodeID string
+	Item         cache.Item
 }
 
 func NewCluster(
@@ -36,6 +58,8 @@ func NewCluster(
 	nodes []Node,
 	cache cache.Cache,
 	replicationFactor int,
+	readQuorum int,
+	writeQuorum int,
 ) *Cluster {
 
 	return &Cluster{
@@ -44,74 +68,183 @@ func NewCluster(
 		cache:             cache,
 		transport:         NewGRPCTransport(nodes),
 		replicationFactor: replicationFactor,
+		readQuorum:        readQuorum,
+		writeQuorum:       writeQuorum,
 	}
 }
 
-func (c *Cluster) Put(
-	key string,
-	value string,
-	ttl int64,
-) {
+func (c *Cluster) Put(key string, value string, ttl int64) bool {
 
-	owners := c.ring.GetTopK(key, c.replicationFactor)
+	item := cache.Item{
+		Key:         key,
+		Value:       value,
+		ExpiresAt:   ttl,
+		VectorClock: make(cache.VectorClock),
+	}
+
+	item.VectorClock.Increment(
+		c.self.ID,
+	)
+
+	owners := c.ring.GetTopK(
+		key,
+		c.replicationFactor,
+	)
+
+	writes := 0
 
 	for _, owner := range owners {
-		fmt.Println(
-			"key:", key,
-			"owner:", owner.ID,
-			"self:", c.self.ID,
-		)
-		if owner.ID != c.self.ID {
-			err := c.transport.Put(
-				owner,
-				key,
-				value,
-				ttl,
+		if owner.State == Dead {
+			c.storeHint(
+				owner.ID,
+				item,
 			)
-
-			if err != nil {
-				fmt.Println(err)
-			}
 			continue
 		}
-		c.cache.Put(key, value, ttl)
+
+		if owner.ID == c.self.ID {
+			c.cache.Restore(item)
+			writes++
+			continue
+		}
+
+		if err := c.transport.Put(owner, item); err == nil {
+			writes++
+		} else {
+			log.Println(err)
+		}
 	}
+	return writes >= c.writeQuorum
 }
 
-func (c *Cluster) Get(
-	key string,
-) (string, bool) {
+func (c *Cluster) Get(key string) (string, bool) {
 
-	owners := c.ring.GetTopK(key, c.replicationFactor)
+	owners := c.ring.GetTopK(
+		key,
+		c.replicationFactor,
+	)
 
 	if len(owners) == 0 {
 		return "", false
 	}
 
+	results := make(
+		[]ReplicaResult,
+		0,
+	)
+
+	responses := 0
+
 	for _, owner := range owners {
-
-		if owner.ID == c.self.ID {
-
-			value, found := c.cache.Get(key)
-
-			if found {
-				return value, true
-			}
-
+		if owner.State == Dead {
 			continue
 		}
+		if owner.ID == c.self.ID {
+			item, found := c.cache.GetItem(
+				key,
+			)
 
-		value, found, err := c.transport.Get(
+			if found {
+				results = append(
+					results,
+					ReplicaResult{
+						Node: owner,
+						Item: item,
+					},
+				)
+				responses++
+				if responses >= c.readQuorum {
+					break
+				}
+			}
+			continue
+		}
+		item, found, err := c.transport.GetItem(
 			owner,
 			key,
 		)
-
 		if err == nil && found {
-			return value, true
+			results = append(
+				results,
+				ReplicaResult{
+					Node: owner,
+					Item: &item,
+				},
+			)
+			responses++
+
+			if responses >= c.readQuorum {
+				break
+			}
 		}
 	}
 
-	return "", false
+	if responses < c.readQuorum {
+		return "", false
+	}
+
+	if len(results) == 0 {
+		return "", false
+	}
+
+	staleReplicas := make(
+		map[string]Node,
+	)
+	winner := results[0]
+	for _, result := range results[1:] {
+
+		switch cache.Compare(
+			result.Item.VectorClock,
+			winner.Item.VectorClock,
+		) {
+
+		case cache.Newer:
+			staleReplicas[winner.Node.ID] =
+				winner.Node
+			winner = result
+
+		case cache.Older:
+
+			staleReplicas[result.Node.ID] =
+				result.Node
+		case cache.Conflict:
+			resolved := ResolveConflict(
+				*winner.Item,
+				*result.Item,
+			)
+			if HashItem(resolved) ==
+				HashItem(*winner.Item) {
+
+				staleReplicas[result.Node.ID] =
+					result.Node
+			} else {
+
+				staleReplicas[winner.Node.ID] =
+					winner.Node
+				winner = result
+			}
+		}
+	}
+	go func() {
+		c.readRepair(winner, staleReplicas)
+	}()
+
+	return winner.Item.Value, true
+}
+
+func (c *Cluster) readRepair(winner ReplicaResult, staleReplicas map[string]Node) {
+
+	for _, node := range staleReplicas {
+
+		err := c.transport.Put(
+			node,
+			*winner.Item,
+		)
+
+		if err != nil {
+			log.Println(err)
+		}
+	}
 }
 
 func (c *Cluster) Delete(
@@ -121,6 +254,9 @@ func (c *Cluster) Delete(
 	owners := c.ring.GetTopK(key, c.replicationFactor)
 
 	for _, owner := range owners {
+		if owner.State == Dead {
+			continue
+		}
 		if owner.ID == c.self.ID {
 			c.cache.Delete(key)
 			continue
@@ -319,4 +455,117 @@ func (c *Cluster) findNode(
 		}
 	}
 	return Node{}
+}
+
+func (c *Cluster) StartFailureDetection() {
+
+	go func() {
+		ticker := time.NewTicker(5 * time.Second)
+
+		defer ticker.Stop()
+
+		for range ticker.C {
+			c.detectFailures()
+		}
+	}()
+
+}
+
+func (c *Cluster) detectFailures() {
+	for i := range c.ring.nodes {
+		node := &c.ring.nodes[i]
+
+		if node.ID == c.self.ID {
+			continue
+		}
+
+		err := c.transport.Ping(*node)
+
+		if err != nil {
+			node.State = Dead
+			log.Printf(
+				"node %s marked dead",
+				node.ID,
+			)
+
+			continue
+		}
+		node.State = Active
+		node.LastHeartBeat = time.Now()
+	}
+}
+
+func (c *Cluster) StartHintedHandoff() {
+
+	go func() {
+
+		ticker := time.NewTicker(
+			10 * time.Second,
+		)
+
+		defer ticker.Stop()
+
+		for range ticker.C {
+
+			c.processHints()
+		}
+	}()
+}
+
+func (c *Cluster) processHints() {
+
+	for nodeID, hints := range c.hints {
+		node := c.findNode(nodeID)
+
+		if node.State == Dead {
+			continue
+		}
+
+		remaining := make(
+			[]Hint,
+			0,
+		)
+		for _, hint := range hints {
+			err := c.transport.Put(
+				node,
+				hint.Item,
+			)
+
+			if err != nil {
+				remaining = append(
+					remaining,
+					hint,
+				)
+				continue
+			}
+			log.Printf(
+				"hint replayed for %s",
+				node.ID,
+			)
+		}
+
+		if len(remaining) == 0 {
+			delete(
+				c.hints,
+				nodeID,
+			)
+		} else {
+			c.hints[nodeID] =
+				remaining
+		}
+	}
+}
+
+func (c *Cluster) storeHint(
+	nodeID string,
+	item cache.Item,
+) {
+
+	c.hints[nodeID] = append(
+		c.hints[nodeID],
+		Hint{
+			TargetNodeID: nodeID,
+			Item:         item,
+		},
+	)
 }

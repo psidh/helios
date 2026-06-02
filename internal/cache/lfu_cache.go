@@ -2,6 +2,8 @@ package cache
 
 import (
 	"container/list"
+	"fmt"
+	"log"
 	"sync"
 	"time"
 )
@@ -40,14 +42,14 @@ func (lfu *LFUCache) Restore(item Item) {
 	}
 
 	lfuItem := &Item{
-		Key:       item.Key,
-		Value:     item.Value,
-		ExpiresAt: item.ExpiresAt,
-		Freq:      item.Freq,
+		Key:         item.Key,
+		Value:       item.Value,
+		ExpiresAt:   item.ExpiresAt,
+		Freq:        item.Freq,
+		VectorClock: item.VectorClock,
 	}
 
-	element := lfu.freqMap[item.Freq].
-		PushBack(lfuItem)
+	element := lfu.freqMap[item.Freq].PushBack(lfuItem)
 
 	lfu.data[item.Key] = element
 
@@ -55,7 +57,6 @@ func (lfu *LFUCache) Restore(item Item) {
 		item.Freq < lfu.minFreq {
 		lfu.minFreq = item.Freq
 	}
-
 	lfu.size++
 }
 
@@ -98,6 +99,9 @@ func (lfu *LFUCache) Put(key, value string, ttl int64) {
 		Value:     value,
 		ExpiresAt: expiresAt,
 		Freq:      1,
+		VectorClock: make(
+			VectorClock,
+		),
 	}
 
 	if _, ok := lfu.freqMap[1]; !ok {
@@ -221,4 +225,41 @@ func (lfu *LFUCache) Snapshot() []Item {
 		ans = append(ans, *item)
 	}
 	return ans
+}
+
+func (lfu *LFUCache) GetItem(key string) (*Item, bool) {
+
+	element, ok := lfu.data[key]
+	if !ok {
+		log.Println(ok)
+	}
+
+	item := element.Value.(*Item)
+
+	if item != nil {
+		return item, true
+	}
+	return nil, false
+}
+
+func (lfu *LFUCache) UpdateItem(
+	key string,
+	fn func(*Item),
+) error {
+
+	lfu.mu.Lock()
+	defer lfu.mu.Unlock()
+
+	element, ok := lfu.data[key]
+	if !ok {
+		return fmt.Errorf(
+			"key not found",
+		)
+	}
+
+	item := element.Value.(*Item)
+
+	fn(item)
+
+	return nil
 }

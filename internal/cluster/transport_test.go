@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 
@@ -9,6 +10,146 @@ import (
 
 type MockTransport struct {
 	migrated map[string][]cache.Item
+	puts     []cache.Item
+	hintPuts []cache.Item
+	putErr   map[string]error
+	pingErr  map[string]error
+}
+
+func (m *MockTransport) GetSnapshot(node Node) (c []cache.Item, err error) {
+	return nil, nil
+}
+
+func TestFailureDetectorMarksNodeActive(
+	t *testing.T,
+) {
+
+	nodes := []Node{
+		{
+			ID: "node1",
+		},
+		{
+			ID:    "node2",
+			State: Dead,
+		},
+	}
+
+	cluster := &Cluster{
+		self: Node{
+			ID: "node1",
+		},
+		ring: NewRendezvous(nodes),
+		transport: &MockTransport{
+			pingErr: make(
+				map[string]error,
+			),
+		},
+	}
+
+	cluster.detectFailures()
+
+	for _, node := range cluster.ring.nodes {
+
+		if node.ID == "node2" {
+
+			if node.State != Active {
+
+				t.Fatal(
+					"expected node2 active",
+				)
+			}
+		}
+	}
+}
+
+func TestFailureDetectorMarksNodeDead(
+	t *testing.T,
+) {
+
+	nodes := []Node{
+		{
+			ID: "node1",
+		},
+		{
+			ID:    "node2",
+			State: Active,
+		},
+	}
+
+	cluster := &Cluster{
+		self: Node{
+			ID: "node1",
+		},
+		ring: NewRendezvous(nodes),
+		transport: &MockTransport{
+			pingErr: map[string]error{
+				"node2": errors.New(
+					"unreachable",
+				),
+			},
+		},
+	}
+
+	cluster.detectFailures()
+
+	for _, node := range cluster.ring.nodes {
+
+		if node.ID == "node2" {
+
+			if node.State != Dead {
+
+				t.Fatal(
+					"expected node2 dead",
+				)
+			}
+		}
+	}
+}
+
+func TestFailureDetectorSkipsSelf(
+	t *testing.T,
+) {
+
+	nodes := []Node{
+		{
+			ID:    "node1",
+			State: Active,
+		},
+	}
+
+	cluster := &Cluster{
+		self: Node{
+			ID: "node1",
+		},
+		ring: NewRendezvous(nodes),
+		transport: &MockTransport{
+			pingErr: map[string]error{
+				"node1": errors.New(
+					"boom",
+				),
+			},
+		},
+	}
+
+	cluster.detectFailures()
+
+	if cluster.ring.nodes[0].State != Active {
+
+		t.Fatal(
+			"self should never be marked dead",
+		)
+	}
+}
+
+func (m *MockTransport) Ping(
+	node Node,
+) error {
+
+	if err, ok := m.pingErr[node.ID]; ok {
+		return err
+	}
+
+	return nil
 }
 
 func (m *MockTransport) RemoveConnection(
@@ -22,13 +163,32 @@ func (m *MockTransport) RemoveConnection(
 
 func (m *MockTransport) Put(
 	node Node,
-	key string,
-	value string,
-	ttl int64,
+	item cache.Item,
 ) error {
+
+	if err, ok := m.putErr[node.ID]; ok {
+		return err
+	}
+
+	m.puts = append(
+		m.puts,
+		item,
+	)
+
+	m.hintPuts = append(
+		m.hintPuts,
+		item,
+	)
+
 	return nil
 }
+func (m *MockTransport) GetItem(
+	node Node,
+	key string,
+) (cache.Item, bool, error) {
 
+	return cache.Item{}, false, nil
+}
 func (m *MockTransport) Get(
 	node Node,
 	key string,
@@ -282,6 +442,299 @@ func TestNodeJoinActuallyMovesSubset(
 	if migrated >= 1000 {
 		t.Fatal(
 			"all keys migrated, rendezvous broken",
+		)
+	}
+}
+
+func TestPutReplicatesVectorClock(
+	t *testing.T,
+) {
+
+	store := cache.NewLFUStore(100)
+
+	transport := &MockTransport{
+		migrated: make(
+			map[string][]cache.Item,
+		),
+	}
+
+	cluster := &Cluster{
+		self: Node{
+			ID: "node1",
+		},
+		ring: NewRendezvous(
+			[]Node{
+				{ID: "node1"},
+				{ID: "node2"},
+			},
+		),
+		cache:             store,
+		transport:         transport,
+		replicationFactor: 2,
+		writeQuorum:       2,
+	}
+
+	cluster.Put(
+		"user",
+		"john",
+		0,
+	)
+
+	if len(transport.puts) == 0 {
+		t.Fatal(
+			"expected replicated write",
+		)
+	}
+
+	vc :=
+		transport.puts[0].VectorClock
+
+	if vc["node1"] != 1 {
+		t.Fatal(
+			"vector clock not replicated",
+		)
+	}
+}
+
+func TestPutUpdatesLocalVectorClock(
+	t *testing.T,
+) {
+
+	store := cache.NewLFUStore(100)
+
+	cluster := &Cluster{
+		self: Node{
+			ID: "node1",
+		},
+		ring: NewRendezvous(
+			[]Node{
+				{ID: "node1"},
+			},
+		),
+		cache:             store,
+		transport:         &MockTransport{},
+		replicationFactor: 1,
+		writeQuorum:       1,
+	}
+
+	cluster.Put(
+		"user",
+		"john",
+		0,
+	)
+
+	item, found :=
+		store.GetItem("user")
+
+	if !found {
+		t.Fatal("missing item")
+	}
+
+	if item.VectorClock["node1"] != 1 {
+		t.Fatal(
+			"expected node1 clock=1",
+		)
+	}
+}
+
+func TestWriteQuorumSuccess(
+	t *testing.T,
+) {
+
+	store := cache.NewLFUStore(100)
+
+	cluster := &Cluster{
+		self: Node{
+			ID: "node1",
+		},
+		ring: NewRendezvous(
+			[]Node{
+				{ID: "node1"},
+			},
+		),
+		cache: store,
+		transport: &MockTransport{
+			migrated: nil,
+			puts:     nil,
+		},
+		replicationFactor: 1,
+		writeQuorum:       1,
+	}
+
+	ok := cluster.Put(
+		"k",
+		"v",
+		0,
+	)
+
+	if !ok {
+		t.Fatal(
+			"expected quorum success",
+		)
+	}
+}
+
+func TestVectorClockIncrement(
+	t *testing.T,
+) {
+
+	item := cache.Item{
+		Key:   "x",
+		Value: "y",
+		VectorClock: cache.VectorClock{
+			"node1": 1,
+		},
+	}
+
+	item.VectorClock.Increment(
+		"node1",
+	)
+
+	if item.VectorClock["node1"] != 2 {
+		t.Fatal(
+			"expected increment",
+		)
+	}
+}
+
+func TestHintStoredForDeadNode(
+	t *testing.T,
+) {
+
+	store := cache.NewLFUStore(100)
+
+	cluster := &Cluster{
+		self: Node{
+			ID: "node1",
+		},
+		ring: NewRendezvous(
+			[]Node{
+				{
+					ID:    "node1",
+					State: Active,
+				},
+				{
+					ID:    "node2",
+					State: Dead,
+				},
+			},
+		),
+		cache: store,
+		transport: &MockTransport{
+			migrated: make(
+				map[string][]cache.Item,
+			),
+		},
+		replicationFactor: 2,
+		writeQuorum:       1,
+		hints:             make(map[string][]Hint),
+	}
+
+	cluster.Put(
+		"user",
+		"john",
+		0,
+	)
+
+	if len(cluster.hints["node2"]) != 1 {
+
+		t.Fatal(
+			"expected hint for node2",
+		)
+	}
+}
+
+func TestHintReplayRemovesHint(
+	t *testing.T,
+) {
+
+	transport := &MockTransport{
+		migrated: make(
+			map[string][]cache.Item,
+		),
+	}
+
+	item := cache.Item{
+		Key:   "user",
+		Value: "john",
+	}
+
+	cluster := &Cluster{
+		ring: NewRendezvous(
+			[]Node{
+				{
+					ID:    "node2",
+					State: Active,
+				},
+			},
+		),
+		transport: transport,
+		hints: map[string][]Hint{
+			"node2": {
+				{
+					TargetNodeID: "node2",
+					Item:         item,
+				},
+			},
+		},
+	}
+
+	cluster.processHints()
+
+	if _, ok :=
+		cluster.hints["node2"]; ok {
+
+		t.Fatal(
+			"expected hints removed",
+		)
+	}
+}
+
+func TestHintReplayFailureKeepsHint(
+	t *testing.T,
+) {
+
+	transport := &MockTransport{
+		putErr: map[string]error{
+			"node2": errors.New(
+				"unreachable",
+			),
+		},
+	}
+
+	item := cache.Item{
+		Key:   "user",
+		Value: "john",
+	}
+
+	cluster := &Cluster{
+		ring: NewRendezvous(
+			[]Node{
+				{
+					ID:    "node2",
+					State: Active,
+				},
+			},
+		),
+		transport: transport,
+		hints: map[string][]Hint{
+			"node2": {
+				{
+					TargetNodeID: "node2",
+					Item:         item,
+				},
+			},
+		},
+	}
+
+	cluster.processHints()
+
+	if len(
+		cluster.hints["node2"],
+	) != 1 {
+
+		t.Fatal(
+			"expected hint retained",
 		)
 	}
 }
